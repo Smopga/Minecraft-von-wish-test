@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <title>Einfacher Minecraft Klon</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: Arial, sans-serif; }
+        #ui {
+            position: absolute; top: 10px; left: 10px; color: white;
+            background: rgba(0, 0, 0, 0.5); padding: 10px; border-radius: 5px;
+            pointer-events: none;
+        }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            width: 20px; height: 20px;
+            border: 2px solid white; border-radius: 50%;
+            transform: translate(-50%, -50%);
+            pointer-events: none; mix-blend-mode: difference;
+        }
+        #block-selector {
+            position: absolute; bottom: 20px; left: 50%;
+            transform: translateX(-50%);
+            display: flex; gap: 10px; pointer-events: none;
+        }
+        .slot {
+            width: 50px; height: 50px; border: 2px solid white;
+            display: flex; align-items: center; justify-content: center;
+            font-weight: bold; color: white; font-size: 20px;
+        }
+        .active { border: 4px solid yellow; }
+    </style>
+    <!-- Importiere Three.js als Modul -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="ui">
+        <b>Steuerung:</b><br>
+        Linksklick: Bauen<br>
+        Shift + Linksklick: Abbauen<br>
+        WASD: Bewegen | Space: Springen<br>
+        1, 2, 3: Blocktyp wählen<br>
+        Klicke auf die Welt, um zu starten.
+    </div>
+    <div id="crosshair"></div>
+    <div id="block-selector">
+        <div class="slot active" id="slot1" style="background:green;">1</div>
+        <div class="slot" id="slot2" style="background:gray;">2</div>
+        <div class="slot" id="slot3" style="background:brown;">3</div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        // --- 1. Setup Szene ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); // Himmelblau
+        scene.fog = new THREE.Fog(0x87CEEB, 0, 750);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Licht
+        const light = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
+        scene.add(light);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(10, 20, 10);
+        scene.add(dirLight);
+
+        // --- 2. Welt & Inventar ---
+        const objects = []; // Alle Blöcke kommen hier rein für Kollision/Raycasting
+        let selectedMaterial = 0; // 0=Gras, 1=Stein, 2=Holz
+        
+        const materials = [
+            new THREE.MeshLambertMaterial({ color: 0x55ff55 }), // Gras
+            new THREE.MeshLambertMaterial({ color: 0x888888 }), // Stein
+            new THREE.MeshLambertMaterial({ color: 0x8B4513 })  // Holz
+        ];
+        
+        const cubeGeo = new THREE.BoxGeometry(1, 1, 1);
+
+        // Boden erstellen (Startplattform)
+        const floorSize = 20;
+        for (let x = -floorSize; x < floorSize; x++) {
+            for (let z = -floorSize; z < floorSize; z++) {
+                createBlock(x, 0, z, 0); // 0 = Gras
+            }
+        }
+
+        function createBlock(x, y, z, matIndex) {
+            const mesh = new THREE.Mesh(cubeGeo, materials[matIndex]);
+            mesh.position.set(x, y, z);
+            scene.add(mesh);
+            objects.push(mesh);
+            return mesh;
+        }
+
+        // --- 3. Steuerung (Bewegung) ---
+        const controls = new PointerLockControls(camera, document.body);
+        
+        document.addEventListener('click', () => {
+            controls.lock();
+        });
+
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        let canJump = false;
+
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+
+        document.addEventListener('keydown', (event) => {
+            switch (event.code) {
+                case 'KeyW': moveForward = true; break;
+                case 'KeyA': moveLeft = true; break;
+                case 'KeyS': moveBackward = true; break;
+                case 'KeyD': moveRight = true; break;
+                case 'Space': if (canJump) velocity.y += 12; canJump = false; break;
+                // Inventar
+                case 'Digit1': selectedMaterial = 0; updateUI(0); break;
+                case 'Digit2': selectedMaterial = 1; updateUI(1); break;
+                case 'Digit3': selectedMaterial = 2; updateUI(2); break;
+            }
+        });
+
+        document.addEventListener('keyup', (event) => {
+            switch (event.code) {
+                case 'KeyW': moveForward = false; break;
+                case 'KeyA': moveLeft = false; break;
+                case 'KeyS': moveBackward = false; break;
+                case 'KeyD': moveRight = false; break;
+            }
+        });
+
+        function updateUI(index) {
+            document.querySelectorAll('.slot').forEach((el, i) => {
+                el.classList.toggle('active', i === index);
+            });
+        }
+
+        // --- 4. Bauen & Abbauen (Raycasting) ---
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2(0, 0); // Mitte des Bildschirms
+        const highlightMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(1.01, 1.01, 1.01),
+            new THREE.MeshBasicMaterial({ color: 0x000000, wireframe: true, opacity: 0.5, transparent: true })
+        );
+        scene.add(highlightMesh);
+
+        document.addEventListener('mousedown', (event) => {
+            if (!controls.isLocked) return;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(objects);
+
+            if (intersects.length > 0) {
+                const intersect = intersects[0];
+                
+                // Abbauen (Shift gedrückt)
+                if (event.shiftKey) {
+                    scene.remove(intersect.object);
+                    objects.splice(objects.indexOf(intersect.object), 1);
+                } 
+                // Bauen
+                else {
+                    const voxel = new THREE.Vector3().copy(intersect.point).add(intersect.face.normal);
+                    // Auf Raster setzen (auf nächsten Block setzen)
+                    voxel.divideScalar(1).floor().multiplyScalar(1).addScalar(0.5);
+                    
+                    createBlock(voxel.x, voxel.y, voxel.z, selectedMaterial);
+                }
+            }
+        });
+
+        // --- 5. Game Loop (Physik & Rendering) ---
+        let prevTime = performance.now();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = performance.now();
+            const delta = (time - prevTime) / 1000;
+
+            if (controls.isLocked) {
+                // Physik (Schwerkraft)
+                velocity.y -= 30 * delta; // Schwerkraft
+                
+                // Bewegung
+                direction.z = Number(moveForward) - Number(moveBackward);
+                direction.x = Number(moveRight) - Number(moveLeft);
+                direction.normalize();
+
+                const speed = 40.0;
+                if (moveForward || moveBackward) velocity.z -= direction.z * speed * delta;
+                if (moveLeft || moveRight) velocity.x -= direction.x * speed * delta;
+
+                // Reibung
+                velocity.x -= velocity.x * 10.0 * delta;
+                velocity.z -= velocity.z * 10.0 * delta;
+
+                controls.moveRight(-velocity.x * delta);
+                controls.moveForward(-velocity.z * delta);
+                camera.position.y += velocity.y * delta;
+
+                // Bodenkollision (Einfach: Y-Position < 1.5)
+                if (camera.position.y < 2) {
+                    velocity.y = 0;
+                    camera.position.y = 2;
+                    canJump = true;
+                }
+            }
+
+            // Highlight anzeigen
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(objects);
+            if (intersects.length > 0) {
+                highlightMesh.position.copy(intersects[0].object.position);
+                highlightMesh.visible = true;
+            } else {
+                highlightMesh.visible = false;
+            }
+
+            prevTime = time;
+            renderer.render(scene, camera);
+        }
+
+        // Fenstergröße anpassen
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Startposition
+        camera.position.y = 2;
+
+        animate();
+    </script>
+</body>
+</html>
